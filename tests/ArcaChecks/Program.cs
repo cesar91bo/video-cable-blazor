@@ -16,6 +16,7 @@ using VideoCable.Domain.Entities;
 using VideoCable.Domain.Enums;
 using VideoCable.Infrastructure.Data;
 using VideoCable.Infrastructure.Services.Arca;
+using VideoCable.Infrastructure.Services;
 
 var verificaciones = 0;
 void Verificar(bool condicion, string mensaje) { if (!condicion) throw new Exception(mensaje); verificaciones++; }
@@ -148,7 +149,7 @@ if (args.Contains("--sql"))
         var servicios = new ServiceCollection(); servicios.AddLogging();
         servicios.AddSingleton<IDbContextFactory<AppDbContext>>(testFactory);
         servicios.AddScoped(_ => testFactory.CreateDbContext());
-        servicios.AddSingleton(testSecretos); servicios.AddSingleton(servicio);
+        servicios.AddSingleton(testSecretos); servicios.AddSingleton(servicio); servicios.AddSingleton(new CobranzaService(testFactory));
         servicios.AddSingleton<IJSRuntime>(new JsPrueba()); servicios.AddSingleton<NavigationManager>(new NavegacionPrueba());
         await using var sp = servicios.BuildServiceProvider();
         await using var renderer = new RenderizadorPruebas(sp, sp.GetRequiredService<ILoggerFactory>());
@@ -171,6 +172,66 @@ if (args.Contains("--sql"))
         var seis = await Nueva(6); await servicio.AutorizarFacturaAsync(seis, AmbienteFiscal.Produccion);
         await using (var db = testFactory.CreateDbContext()) { var real = await db.Facturas.SingleAsync(x => x.Id == seis); Verificar(real.AmbienteArca == AmbienteFiscal.Produccion && real.NumeroComprobante == 1, "Producción debe usar credenciales y numeración independientes."); var e = await db.Empresas.SingleAsync(); e.AlicuotaIvaArca = 0; await db.SaveChangesAsync(); }
         var siete = await Nueva(7); await using (var db = testFactory.CreateDbContext()) Verificar((await db.Facturas.SingleAsync(x => x.Id == siete)).ImporteIva == 0, "Una alícuota explícita cero debe persistir sin reemplazarse por el default 21.");
+        var cobros = new CobranzaService(testFactory);
+        await RechazarAsync(async () => await cobros.RegistrarAsync(cliente.Id, 100m, 0m, MedioPagoTipo.Efectivo, null, null, true), "Caja cerrada debe impedir registrar el pago.");
+        decimal deudaInicial;
+        await using (var db = testFactory.CreateDbContext())
+        {
+            Verificar(await db.Pagos.CountAsync() == 0 && await db.MovimientosCaja.CountAsync() == 0, "Caja cerrada no debe dejar pagos ni movimientos.");
+            db.CajasDiarias.Add(new CajaDiaria { FechaApertura = DateTime.Now, Estado = EstadoCajaDiaria.Abierta });
+            await db.SaveChangesAsync();
+            deudaInicial = await db.Facturas.Where(x => x.ClienteId == cliente.Id).SumAsync(x => x.Total);
+        }
+        var liquidado = await cobros.RegistrarAsync(cliente.Id, deudaInicial, deudaInicial, MedioPagoTipo.Efectivo, null, null, false);
+        await using (var db = testFactory.CreateDbContext())
+        {
+            Verificar((await db.Facturas.ToListAsync()).All(x => x.EstadoCobranza == EstadoCobranzaFactura.Pagada), "El cobro completo debe marcar las facturas pagadas.");
+            Verificar(await db.Pagos.CountAsync() == 1 && await db.MovimientosCaja.CountAsync() == 1, "Un cobro genera un pago y un movimiento.");
+        }
+        await RechazarAsync(async () => await cobros.RegistrarAsync(cliente.Id, deudaInicial, deudaInicial, MedioPagoTipo.Efectivo, null, null, false), "Repetir el cobro con saldo viejo no puede duplicarlo.");
+        int cargoId;
+        await using (var db = testFactory.CreateDbContext())
+        {
+            var cargo = Crear(8); cargo.Empresa = null!; cargo.Cliente = null!; cargo.EmpresaId = empresa.Id; cargo.ClienteId = cliente.Id; cargo.SuscripcionId = suscripcion.Id;
+            cargo.TipoComprobante = TipoComprobante.FacturaX; db.Facturas.Add(cargo); await db.SaveChangesAsync(); cargoId = cargo.Id;
+        }
+        var parcial = await cobros.RegistrarAsync(cliente.Id, 500m, 1210m, MedioPagoTipo.Efectivo, null, null, true);
+        await using (var db = testFactory.CreateDbContext())
+        {
+            var cargo = await db.Facturas.Include(x => x.PagoAplicaciones).SingleAsync(x => x.Id == cargoId);
+            Verificar(cargo.TipoComprobante == TipoComprobante.FacturaB && cargo.EstadoCobranza == EstadoCobranzaFactura.Parcial && cargo.Total - cargo.PagoAplicaciones.Sum(x => x.MontoAplicado) == 710m, "Cobrar y facturar prepara B y mantiene el saldo parcial.");
+        }
+        server.CortarDespuesAutorizar = true;
+        await RechazarAsync(async () => await servicio.AutorizarFacturaAsync(cargoId, AmbienteFiscal.Produccion), "Simular corte ARCA después de guardar el cobro.");
+        var enviosAntesRecuperar = server.Envios;
+        await servicio.AutorizarFacturaAsync(cargoId, AmbienteFiscal.Produccion);
+        await using (var db = testFactory.CreateDbContext()) Verificar(await db.Pagos.CountAsync() == 2 && await db.MovimientosCaja.CountAsync() == 2 && server.Envios == enviosAntesRecuperar, "Recuperar ARCA no debe duplicar el pago ni la factura.");
+        var facturaCobrada = await Renderizar(typeof(VideoCable.Web.Components.Pages.FacturaImprimir), ParameterView.FromDictionary(new Dictionary<string, object?> { ["FacturaId"] = cargoId }));
+        Verificar(facturaCobrada.Contains("Factura B") && facturaCobrada.Contains("data:image/png;base64,") && !facturaCobrada.Contains("Factura X"), "Imprimir el cobro fiscal debe mostrar B y QR, sin X.");
+        await cobros.RegistrarAsync(cliente.Id, 710m, 710m, MedioPagoTipo.Efectivo, null, null, true);
+        await using (var db = testFactory.CreateDbContext())
+        {
+            Verificar((await db.Facturas.SingleAsync(x => x.Id == cargoId)).EstadoCobranza == EstadoCobranzaFactura.Pagada, "Completar el saldo parcial marca pagada sin cambiar su CAE.");
+            var cajaPrueba = await db.CajasDiarias.SingleAsync(); cajaPrueba.Estado = EstadoCajaDiaria.Cerrada; await db.SaveChangesAsync();
+        }
+        var pantallaCobranza = await Renderizar(typeof(VideoCable.Web.Components.Pages.Cobranza), ParameterView.Empty);
+        Verificar(WebUtility.HtmlDecode(pantallaCobranza).Contains("Abrir caja diaria"), "Cobranza debe ofrecer abrir caja si está cerrada.");
+        await using (var db = testFactory.CreateDbContext())
+        {
+            var cajaPrueba = await db.CajasDiarias.SingleAsync(); cajaPrueba.Estado = EstadoCajaDiaria.Abierta;
+            var cargo = Crear(9); cargo.Empresa = null!; cargo.Cliente = null!; cargo.EmpresaId = empresa.Id; cargo.ClienteId = cliente.Id; cargo.SuscripcionId = suscripcion.Id;
+            cargo.TipoComprobante = TipoComprobante.FacturaX; db.Facturas.Add(cargo); await db.SaveChangesAsync();
+        }
+        async Task<bool> CobrarConcurrente()
+        {
+            try { await cobros.RegistrarAsync(cliente.Id, 500m, 1210m, MedioPagoTipo.Efectivo, null, null, false); return true; }
+            catch (InvalidOperationException) { return false; }
+        }
+        var resultadosCobro = await Task.WhenAll(CobrarConcurrente(), CobrarConcurrente());
+        Verificar(resultadosCobro.Count(x => x) == 1, "Dos solicitudes con el mismo saldo solo pueden registrar un cobro.");
+        await using (var db = testFactory.CreateDbContext()) { var receptor = await db.Clientes.SingleAsync(); receptor.NumeroDocumento = "123456789"; await db.SaveChangesAsync(); }
+        await RechazarAsync(async () => await cobros.RegistrarAsync(cliente.Id, 710m, 710m, MedioPagoTipo.Efectivo, null, null, true), "Datos fiscales inválidos deben abortar antes de registrar el pago.");
+        await using (var db = testFactory.CreateDbContext()) Verificar(await db.Pagos.CountAsync() == 4 && await db.MovimientosCaja.CountAsync() == 4, "El intento con datos inválidos no deja pagos o movimientos parciales.");
     }
     finally
     {

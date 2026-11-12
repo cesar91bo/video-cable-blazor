@@ -27,6 +27,7 @@ builder.Services.AddScoped<ArcaWsfeClient>();
 builder.Services.AddScoped<ArcaCertificadoService>();
 builder.Services.AddScoped<ArcaAuthService>();
 builder.Services.AddScoped<ArcaFacturaService>();
+builder.Services.AddScoped<VideoCable.Infrastructure.Services.CobranzaService>();
 
 var app = builder.Build();
 

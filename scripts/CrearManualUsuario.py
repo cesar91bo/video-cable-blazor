@@ -36,7 +36,7 @@ header.style = 'Normal'
 header.runs[0].font.size = Pt(9)
 header.runs[0].font.color.rgb = RGBColor.from_string('536571')
 footer = sec.footer.paragraphs[0]
-footer.text = 'Versión 1.0  •  12 octubre 2026' + '\t' + 'Página '
+footer.text = 'Versión 1.1  •  12 octubre 2026' + '\t' + 'Página '
 footer.paragraph_format.tab_stops.add_tab_stop(Inches(5.9))
 field = OxmlElement('w:fldSimple'); field.set(qn('w:instr'), 'PAGE'); footer._p.append(field)
 for run in footer.runs: run.font.size = Pt(9)

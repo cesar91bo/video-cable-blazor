@@ -1,7 +1,7 @@
 # Manual de usuario de Video Cable
 Gestión administrativa de clientes servicios facturación y cobranza
 
-Versión 1.0 | 12 de octubre de 2026
+Versión 1.1 | 12 de octubre de 2026
 
 Este manual explica cómo realizar las tareas del sistema Video Cable. Está dirigido a la persona que atiende clientes, registra servicios, genera facturas, cobra y consulta información. Las instrucciones utilizan los nombres de los botones y campos de las pantallas.
 
@@ -49,14 +49,14 @@ Inicio muestra el estado de caja, lo cobrado hoy, lo facturado en el mes y la si
 ## Para facturar el mes
 1. Revisá las suscripciones y sus precios.
 2. Entrá en Facturación mensual, elegí mes y año y pulsá Generar facturas.
-3. Revisá el listado. Para una factura fiscal, seguí Preparar factura fiscal y después Autorizar / recuperar ARCA.
+3. Revisá el listado. Para cobrar y emitir la factura fiscal, pulsá Cobrar o entrá en Cobranza.
 4. Usá Ver / imprimir para entregar el comprobante correspondiente.
 
 ## Para cobrar
 1. Abrí Caja diaria si no hay una caja abierta.
 2. En Cobranza, buscá y seleccioná al cliente y consultá su deuda.
-3. Cargá el monto recibido y el medio de pago y pulsá Registrar pago.
-4. Comprobá el saldo actualizado y entregá el comprobante de pago.
+3. Cargá el monto recibido y el medio de pago y pulsá Cobrar y facturar ARCA.
+4. Comprobá el saldo actualizado y entregá la factura fiscal autorizada.
 
 ## Para cerrar la jornada
 Revisá cobros y movimientos, compará los importes con los medios recibidos y cerrá la caja con el monto final informado. Consultá Reportes para controlar lo cobrado y Reporte de deudas para organizar el seguimiento de saldos.
@@ -184,15 +184,15 @@ Una factura puede estar Pagada y continuar Pendiente ARCA. Haber cobrado el dine
 Comprobá que tenga CAE de Producción. Un comprobante X o una autorización de Homologación no reemplaza una factura fiscal real. Verificá también que la misma operación no se haya facturado previamente en el sistema anterior.
 
 # Facturación electrónica ARCA
-## Preparar y autorizar una factura
-1. En Facturación mensual, ubicá la fila correcta y verificá cliente, total y período.
-2. Si figura No fiscal, pulsá Preparar factura fiscal.
-3. Leé el resultado. Debe indicar el tipo de factura y Produccion cuando se requiere emisión real.
-4. Si está pendiente y necesita actualizar sus datos o ambiente, pulsá Actualizar datos fiscales y ambiente. El sistema impide modificar un intento enviado cuyo estado todavía deba recuperarse.
-5. Pulsá Autorizar / recuperar ARCA una sola vez y esperá el resultado.
-6. Verificá el CAE, el ambiente Producción y el número de comprobante. Después abrí Ver / imprimir.
+## Cobrar y emitir desde Cobranza
+1. Abrí Caja diaria y entrá en Cobranza.
+2. Seleccioná al cliente, pulsá Ver deuda y revisá cargos, importes y períodos.
+3. Cargá el monto recibido y el medio de pago. Dejá marcada Emitir factura ARCA al registrar el pago.
+4. Pulsá Cobrar y facturar ARCA una sola vez y esperá el resultado.
+5. El pago queda registrado, el saldo se actualiza y las facturas de los cargos alcanzados por el pago se autorizan en el ambiente guardado.
+6. Verificá tipo A, B o C, CAE, Producción y número. Para un solo cargo se abre su factura si está marcada la opción de abrirla; para varios, usá Ver / imprimir factura en cada fila.
 
-El botón de autorización envía el comprobante sin una confirmación adicional. Usalo para una operación real pendiente de facturar. El tipo A, B o C se determina según la condición IVA del emisor y del receptor; no se elige cambiando el documento al azar.
+El botón envía los comprobantes sin una confirmación adicional. Usalo para cobros reales y operaciones pendientes de facturar. El tipo A, B o C se determina según la condición IVA del emisor y del receptor.
 
 ## Documento e IVA
 Para un emisor responsable inscripto, los receptores responsables inscriptos o monotributistas se preparan como factura A y necesitan CUIT válido. La factura B a consumidor final puede prepararse sin documento: el sistema informa receptor sin identificar a ARCA.
@@ -202,7 +202,7 @@ Desde $10.000.000 se exige identificación del consumidor final. Si se informa u
 El precio es final con IVA incluido. Con total $27.000 e IVA del 21 %, el desglose es neto $22.314,05 e IVA $4.685,95. El total continúa siendo $27.000.
 
 ## Si la respuesta no llega
-Usá Autorizar / recuperar ARCA en la misma fila para consultar y recuperar el resultado. No crees otra factura para sustituir una emisión de resultado incierto. Si hay una emisión pendiente de recuperación, resolvela antes de autorizar otra.
+El pago guardado se conserva aunque ARCA falle. Desde Cobranza, usá Facturar / recuperar ARCA en la misma fila, incluso si figura Pagada. No registres otra vez el cobro ni crees otra factura. Si aparece el aviso del límite mensual, Continuar emisión ARCA solamente continúa la factura.
 
 Una factura autorizada conserva sus datos fiscales. La pantalla no ofrece un procedimiento de nota de crédito; ante una corrección de una factura autorizada, consultá al responsable antes de actuar.
 
@@ -276,13 +276,13 @@ Al cerrar, la caja deja de estar disponible para nuevos cobros. La pantalla no t
 4. En Monto cobrado, cargá exactamente lo recibido. Cobrar total propone la deuda completa.
 5. Elegí Medio de pago y completá Referencia cuando corresponda, por ejemplo el identificador de una transferencia.
 6. Agregá Observaciones si necesitás explicar el pago.
-7. Marcá la opción de imprimir el comprobante si querés entregarlo al registrar.
-8. Pulsá Registrar pago y esperá el mensaje de éxito.
-9. Revisá el nuevo saldo y el comprobante.
+7. Dejá marcada Emitir factura ARCA al registrar el pago y elegí si querés abrir la factura al finalizar.
+8. Pulsá Cobrar y facturar ARCA y esperá el resultado. Si querés registrar solamente el pago, desmarcá la emisión y pulsá Registrar pago.
+9. Revisá el nuevo saldo y la factura A, B o C con CAE. Los comprobantes de pago se consultan con Ver pago en Últimos pagos del cliente.
 
 El monto tiene que ser mayor que cero y no puede superar la deuda total. Esta pantalla registra un medio de pago por operación. Si necesitás dividir un cobro entre medios, registrá cada importe por separado y revisá el saldo después de cada pago.
 
-El pago se aplica automáticamente a las facturas de los períodos más antiguos primero. Si alcanza para cancelar una factura, queda Pagada; si solamente cancela una parte, queda Parcial. El movimiento de caja se genera automáticamente.
+El pago se aplica a los períodos más antiguos primero. Un saldo cancelado queda Pagada; un saldo restante queda Parcial. El movimiento de caja es automático. Un pago parcial no reduce el total fiscal del servicio: la factura conserva su importe completo.
 
 Ejemplo: deuda total $27.000 y pago $10.000. El saldo restante es $17.000. Para completar el cobro, registrá después el importe restante; no vuelvas a registrar $27.000.
 
@@ -445,7 +445,7 @@ ____________________________________________________________________
 ____________________________________________________________________
 
 # Constancia de entrega y capacitación
-Sistema Video Cable | Manual de usuario versión 1.0 | 12 de octubre de 2026
+Sistema Video Cable | Manual de usuario versión 1.1 | 12 de octubre de 2026
 
 Esta constancia registra la entrega del material y, cuando efectivamente se realice, la capacitación y práctica. Completá cada casillero según lo ocurrido. La recepción del manual por sí sola no certifica que todos los ejercicios se realizaron o que todas las dudas se resolvieron.
 

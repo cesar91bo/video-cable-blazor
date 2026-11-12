@@ -5,18 +5,23 @@
 @using VideoCable.Domain.Entities
 @using VideoCable.Domain.Enums
 @using VideoCable.Infrastructure.Data
+@using VideoCable.Infrastructure.Services
+@using VideoCable.Infrastructure.Services.Arca
 @using CajaDiariaEntity = VideoCable.Domain.Entities.CajaDiaria
 
 @inject AppDbContext DbContext
 @inject IJSRuntime JSRuntime
 @inject NavigationManager Navigation
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject CobranzaService Cobros
+@inject ArcaFacturaService Facturador
 
 <PageTitle>Cobranza</PageTitle>
 
 <div class="page-header">
     <div>
         <h1>Cobranza</h1>
-        <p class="text-muted mb-0">Registro de pagos de clientes y aplicación a facturas pendientes.</p>
+        <p class="text-muted mb-0">Cobros, facturas ARCA e impresión desde esta pantalla.</p>
     </div>
 </div>
 
@@ -46,6 +51,7 @@
 {
     <div class="alert alert-warning mt-4">
         No hay una caja diaria abierta. Para registrar pagos primero tenés que abrir caja.
+        <a class="btn btn-warning ms-2" href="caja-diaria">Abrir caja diaria</a>
     </div>
 }
 else
@@ -71,7 +77,7 @@ else
 
                 @if (clientesFiltrados.Any())
                 {
-                    <select class="form-select mt-2" @bind="clienteSeleccionadoId">
+                    <select class="form-select mt-2" @bind="clienteSeleccionadoId" disabled="@registrandoPago">
                         <option value="0">Seleccionar cliente...</option>
                         @foreach (var cliente in clientesFiltrados)
                         {
@@ -82,7 +88,7 @@ else
             </div>
 
             <div class="col-md-4 d-flex align-items-end">
-                <button class="btn btn-primary" @onclick="CargarDeudaCliente">
+                <button class="btn btn-primary" @onclick="CargarDeudaCliente" disabled="@registrandoPago">
                     Ver deuda
                 </button>
             </div>
@@ -133,11 +139,11 @@ else
     </div>
 }
 
-@if (facturasPendientes.Any())
+@if (facturasCliente.Any())
 {
     <div class="card mt-4">
         <div class="card-header">
-            Facturas pendientes
+            Facturas del cliente
         </div>
 
         <div class="table-responsive grid-scroll">
@@ -156,7 +162,7 @@ else
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var factura in facturasPendientes)
+                    @foreach (var factura in facturasCliente)
                     {
                         var pagado = factura.PagoAplicaciones.Sum(x => x.MontoAplicado);
                         var saldo = factura.Total - pagado;
@@ -165,7 +171,7 @@ else
                             <td>@factura.PeriodoMes.ToString("00")/@factura.PeriodoAnio</td>
                             <td>@factura.FechaEmision.ToString("dd/MM/yyyy")</td>
                             <td>@factura.ServicioDescripcionSnapshot</td>
-                            <td>@factura.EstadoCobranza</td>
+                            <td>@factura.EstadoCobranza <div class="small">@factura.EstadoFiscal</div></td>
 
                             <td>
                                 @if (!string.IsNullOrWhiteSpace(factura.NumeroComprobanteFormateado))
@@ -188,9 +194,13 @@ else
 
                             <td class="text-end">
                                 <button class="btn btn-sm btn-outline-secondary"
-                                        @onclick="() => VerFactura(factura.Id)">
-                                    Ver / imprimir
+                                        disabled="@registrandoPago" @onclick="() => VerFactura(factura.Id)">
+                                    @(factura.TipoComprobante == TipoComprobante.FacturaX ? "Ver cargo interno" : "Ver / imprimir factura")
                                 </button>
+                                @if (factura.EstadoFiscal != EstadoFiscalFactura.Autorizada)
+                                {
+                                    <button class="btn btn-sm btn-outline-primary" disabled="@registrandoPago" @onclick="() => EmitirSinCobrar(factura.Id)">Facturar / recuperar ARCA</button>
+                                }
                             </td>
                         </tr>
                     }
@@ -198,6 +208,8 @@ else
             </table>
         </div>
 
+        @if (facturasPendientes.Any())
+        {
         <div class="card-body border-top">
             <div class="row g-3">
                 <div class="col-md-3">
@@ -208,8 +220,8 @@ else
                 <div class="col-md-3">
                     <label class="form-label">Monto cobrado</label>
                     <div class="input-group">
-                        <InputNumber class="form-control" @bind-Value="montoCobrado" />
-                        <button class="btn btn-outline-secondary" type="button" @onclick="CobrarTotal">
+                        <InputNumber class="form-control" @bind-Value="montoCobrado" disabled="@registrandoPago" />
+                        <button class="btn btn-outline-secondary" type="button" @onclick="CobrarTotal" disabled="@registrandoPago">
                             Total
                         </button>
                     </div>
@@ -217,7 +229,7 @@ else
 
                 <div class="col-md-3">
                     <label class="form-label">Medio de pago</label>
-                    <select class="form-select" @bind="medioPago">
+                    <select class="form-select" @bind="medioPago" disabled="@registrandoPago">
                         @foreach (var medio in Enum.GetValues<MedioPagoTipo>())
                         {
                             <option value="@medio">@medio</option>
@@ -237,28 +249,44 @@ else
 
                 <div class="col-md-12">
                     <div class="form-check mb-3">
+                        <input id="emitir-arca-cobro" class="form-check-input" type="checkbox" @bind="emitirArca" disabled="@registrandoPago" />
+                        <label class="form-check-label" for="emitir-arca-cobro">Emitir factura ARCA al registrar el pago</label>
+                    </div>
+                    <div class="form-check mb-3">
                         <input class="form-check-input"
                                type="checkbox"
                                id="chkImprimirComprobante"
                                @bind="imprimirComprobante" />
 
                         <label class="form-check-label" for="chkImprimirComprobante">
-                            Imprimir comprobante al registrar el pago
+                            @(emitirArca ? "Abrir factura fiscal al finalizar" : "Abrir comprobante de pago al finalizar")
                         </label>
                     </div>
 
-                    <button class="btn btn-success" @onclick="RegistrarPago" disabled="@(cajaAbierta is null)">
-                        Registrar pago
+                    <button class="btn btn-success" @onclick="RegistrarPago" disabled="@(cajaAbierta is null || registrandoPago)">
+                        @(registrandoPago ? "Procesando..." : emitirArca ? "Cobrar y facturar ARCA" : "Registrar pago")
                     </button>
+                    @if (cajaAbierta is null) { <p class="text-danger mt-2">Abra Caja diaria antes de cobrar. El pago todavía no fue registrado.</p> }
                 </div>
             </div>
         </div>
+        }
     </div>
 }
-else if (clienteSeleccionado is not null)
+@if (!facturasPendientes.Any() && clienteSeleccionado is not null)
 {
     <div class="alert alert-success mt-4">
         El cliente no tiene facturas pendientes.
+    </div>
+}
+
+@if (facturaAvisoArcaId.HasValue)
+{
+    <div class="alert alert-warning mt-3" style="white-space: pre-wrap">
+        @avisoLimiteArca
+        <p>La factura todavía no se envió. Continuar no registra otro cobro.</p>
+        <button class="btn btn-warning" disabled="@registrandoPago" @onclick="() => EmitirSinCobrar(facturaAvisoArcaId.Value, true)">Continuar emisión ARCA</button>
+        <button class="btn btn-outline-secondary ms-2" disabled="@registrandoPago" @onclick="() => facturaAvisoArcaId = null">Cerrar aviso</button>
     </div>
 }
 
@@ -278,6 +306,7 @@ else if (clienteSeleccionado is not null)
                         <th>Referencia</th>
                         <th>Observaciones</th>
                         <th class="text-end">Importe</th>
+                        <th>Comprobante</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -291,13 +320,14 @@ else if (clienteSeleccionado is not null)
                             <td>@detalle?.Referencia</td>
                             <td>@pago.Observaciones</td>
                             <td class="text-end">@pago.Total.ToString("C0")</td>
+                            <td><a class="btn btn-sm btn-outline-secondary" href="@($"/comprobante-pago/{pago.Id}")">Ver pago</a></td>
                         </tr>
                     }
 
                     @if (!pagosCliente.Any())
                     {
                         <tr>
-                            <td colspan="5" class="text-muted">El cliente todavía no tiene pagos registrados.</td>
+                            <td colspan="6" class="text-muted">El cliente todavía no tiene pagos registrados.</td>
                         </tr>
                     }
                 </tbody>
@@ -318,6 +348,12 @@ else if (clienteSeleccionado is not null)
     private string? busquedaCliente;
 
     private List<Factura> facturasPendientes = new();
+    private List<Factura> facturasCliente = new();
+    [SupplyParameterFromQuery(Name = "clienteId")] public int? ClienteId { get; set; }
+    private bool registrandoPago;
+    private bool emitirArca = true;
+    private int? facturaAvisoArcaId;
+    private string? avisoLimiteArca;
 
     private decimal deudaTotal;
     private decimal montoCobrado;
@@ -336,6 +372,7 @@ else if (clienteSeleccionado is not null)
     {
         await CargarCajaAbierta();
         await CargarClientes();
+        if (ClienteId is > 0) { clienteSeleccionadoId = ClienteId.Value; await CargarDeudaCliente(); }
     }
 
     private async Task CargarCajaAbierta()
@@ -354,9 +391,8 @@ else if (clienteSeleccionado is not null)
     {
         clientesCombo = await DbContext.Clientes
             .AsNoTracking()
-            .Where(x => x.Activo)
+            .Where(x => x.Activo && !x.IsDeleted)
             .OrderBy(x => x.Nombre)
-            .Take(500)
             .ToListAsync();
 
         clientesFiltrados = clientesCombo.Take(50).ToList();
@@ -387,9 +423,10 @@ else if (clienteSeleccionado is not null)
             .ToList();
     }
 
-    private async Task CargarDeudaCliente()
+    private Task CargarDeudaCliente() => CargarDatosCliente(true);
+    private async Task CargarDatosCliente(bool limpiar)
     {
-        LimpiarMensajes();
+        if (limpiar) LimpiarMensajes();
 
         if (clienteSeleccionadoId <= 0)
         {
@@ -405,7 +442,7 @@ else if (clienteSeleccionado is not null)
             .AsNoTracking()
             .Include(x => x.PagoAplicaciones)
             .Where(x =>
-                x.ClienteId == clienteSeleccionadoId &&
+                x.ClienteId == clienteSeleccionadoId && !x.IsDeleted && x.EstadoFiscal != EstadoFiscalFactura.Anulada &&
                 (x.EstadoCobranza == EstadoCobranzaFactura.Pendiente ||
                  x.EstadoCobranza == EstadoCobranzaFactura.Parcial))
             .OrderBy(x => x.PeriodoAnio)
@@ -415,7 +452,10 @@ else if (clienteSeleccionado is not null)
         deudaTotal = facturasPendientes
             .Sum(x => x.Total - x.PagoAplicaciones.Sum(p => p.MontoAplicado));
 
-        montoCobrado = deudaTotal;
+        if (limpiar) montoCobrado = deudaTotal;
+        facturasCliente = await DbContext.Facturas.AsNoTracking().Include(x => x.PagoAplicaciones)
+            .Where(x => x.ClienteId == clienteSeleccionadoId && !x.IsDeleted && x.EstadoCobranza != EstadoCobranzaFactura.Anulada && x.EstadoFiscal != EstadoFiscalFactura.Anulada)
+            .OrderByDescending(x => x.PeriodoAnio).ThenByDescending(x => x.PeriodoMes).ThenByDescending(x => x.Id).Take(100).ToListAsync();
 
         pagosCliente = await DbContext.Pagos
             .AsNoTracking()
@@ -428,120 +468,82 @@ else if (clienteSeleccionado is not null)
 
     private async Task RegistrarPago()
     {
+        if (registrandoPago) return;
         LimpiarMensajes();
-
-        if (cajaAbierta is null)
-            erroresValidacion.Add("No hay una caja abierta.");
-
-        if (clienteSeleccionado is null)
-            erroresValidacion.Add("Debe seleccionar un cliente.");
-
-        if (!facturasPendientes.Any())
-            erroresValidacion.Add("El cliente no tiene facturas pendientes.");
-
-        if (montoCobrado <= 0)
-            erroresValidacion.Add("El monto cobrado debe ser mayor a cero.");
-
-        if (montoCobrado > deudaTotal)
-            erroresValidacion.Add("El monto cobrado no puede ser mayor a la deuda total.");
-
-        if (erroresValidacion.Any())
-            return;
-
+        facturaAvisoArcaId = null;
+        if (clienteSeleccionado is null) { error = "Seleccione un cliente y consulte su deuda."; return; }
+        registrandoPago = true;
+        int? pagoGuardado = null;
         try
         {
-            var montoRestante = montoCobrado;
-
-            var pago = new Pago
-            {
-                ClienteId = clienteSeleccionado!.Id,
-                CajaDiariaId = cajaAbierta!.Id,
-                Fecha = DateTime.Now,
-                Total = montoCobrado,
-                Estado = EstadoPago.Registrado,
-                Observaciones = observacionesPago,
-                CreatedAt = DateTime.Now
-            };
-
-            pago.Detalles.Add(new PagoDetalle
-            {
-                MedioPago = medioPago,
-                Monto = montoCobrado,
-                Referencia = referenciaPago
-            });
-
-            DbContext.Pagos.Add(pago);
-
-            foreach (var facturaPendiente in facturasPendientes)
-            {
-                if (montoRestante <= 0)
-                    break;
-
-                var factura = await DbContext.Facturas
-                    .Include(x => x.PagoAplicaciones)
-                    .FirstAsync(x => x.Id == facturaPendiente.Id);
-
-                var pagadoActual = factura.PagoAplicaciones.Sum(x => x.MontoAplicado);
-                var saldo = factura.Total - pagadoActual;
-
-                if (saldo <= 0)
-                    continue;
-
-                var montoAplicado = Math.Min(montoRestante, saldo);
-
-                DbContext.PagoAplicaciones.Add(new PagoAplicacion
-                {
-                    Pago = pago,
-                    FacturaId = factura.Id,
-                    MontoAplicado = montoAplicado
-                });
-
-                montoRestante -= montoAplicado;
-
-                var nuevoPagado = pagadoActual + montoAplicado;
-
-                if (nuevoPagado >= factura.Total)
-                    factura.EstadoCobranza = EstadoCobranzaFactura.Pagada;
-                else
-                    factura.EstadoCobranza = EstadoCobranzaFactura.Parcial;
-
-                factura.UpdatedAt = DateTime.Now;
-            }
-
-            DbContext.MovimientosCaja.Add(new MovimientoCaja
-            {
-                CajaDiariaId = cajaAbierta.Id,
-                Tipo = TipoMovimientoCaja.Cobro,
-                Fecha = DateTime.Now,
-                Monto = montoCobrado,
-                Concepto = $"Cobro cliente {clienteSeleccionado.Codigo} - {clienteSeleccionado.Nombre}",
-                Pago = pago,
-                CreatedAt = DateTime.Now
-            });
-
-            await DbContext.SaveChangesAsync();
-
-            var pagoIdGenerado = pago.Id;
-
-            mensaje = "Pago registrado correctamente.";
-
+            var cobro = await Cobros.RegistrarAsync(clienteSeleccionado.Id, montoCobrado, deudaTotal,
+                medioPago, referenciaPago, observacionesPago, emitirArca);
+            pagoGuardado = cobro.PagoId;
             montoCobrado = 0;
             referenciaPago = null;
             observacionesPago = null;
-
+            mensaje = $"Pago #{cobro.PagoId} registrado correctamente.";
+            if (emitirArca)
+            {
+                foreach (var id in cobro.FacturaIds) await AutorizarFiscal(id);
+                mensaje += " Facturas autorizadas en ARCA.";
+            }
             await CargarCajaAbierta();
-            await CargarDeudaCliente();
-
+            await CargarDatosCliente(false);
             if (imprimirComprobante)
             {
-                Navigation.NavigateTo($"/comprobante-pago/{pagoIdGenerado}");
+                if (!emitirArca) Navigation.NavigateTo($"/comprobante-pago/{cobro.PagoId}");
+                else if (cobro.FacturaIds.Count == 1) VerFactura(cobro.FacturaIds[0]);
             }
+        }
+        catch (AvisoLimiteFacturacionException ex)
+        {
+            avisoLimiteArca = ex.Message;
+            mensaje = $"Pago #{pagoGuardado} registrado. Falta autorizar la factura en ARCA.";
+            await CargarDatosCliente(false);
         }
         catch (Exception ex)
         {
-            error = $"Error al registrar el pago: {ex.Message}";
-            Console.WriteLine(ex.ToString());
+            error = pagoGuardado.HasValue
+                ? $"El pago #{pagoGuardado} quedó registrado. La factura ARCA no se completó: {ex.Message}. Use Facturar / recuperar ARCA; no vuelva a registrar el cobro."
+                : $"No se pudo registrar el pago: {ex.Message}";
+            await CargarCajaAbierta();
+            await CargarDatosCliente(false);
         }
+        finally { registrandoPago = false; }
+    }
+
+    private async Task AutorizarFiscal(int facturaId, bool continuarConAviso = false)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var f = await db.Facturas.AsNoTracking().Include(x => x.Empresa).SingleAsync(x => x.Id == facturaId);
+        if (f.EstadoFiscal == EstadoFiscalFactura.Autorizada) return;
+        var intentoPendiente = await db.FacturasElectronicas.AnyAsync(x => x.FacturaId == facturaId && x.NumeroSolicitado != null && x.Resultado != "R");
+        if (!intentoPendiente && (f.TipoComprobante == TipoComprobante.FacturaX || f.DocTipoReceptorArca is null ||
+            f.EstadoFiscal == EstadoFiscalFactura.Rechazada || f.AmbienteArca != f.Empresa.AmbienteArca))
+            await Facturador.PrepararFacturaAsync(facturaId);
+        var ambiente = await db.Facturas.AsNoTracking().Where(x => x.Id == facturaId)
+            .Select(x => x.AmbienteArca ?? x.Empresa.AmbienteArca).SingleAsync();
+        try { await Facturador.AutorizarFacturaAsync(facturaId, ambiente, continuarConAviso); }
+        catch (AvisoLimiteFacturacionException) { facturaAvisoArcaId = facturaId; throw; }
+    }
+
+    private async Task EmitirSinCobrar(int facturaId, bool continuarConAviso = false)
+    {
+        if (registrandoPago) return;
+        registrandoPago = true;
+        LimpiarMensajes();
+        facturaAvisoArcaId = null;
+        try
+        {
+            await AutorizarFiscal(facturaId, continuarConAviso);
+            mensaje = "Factura autorizada o recuperada en ARCA. No se registró otro pago.";
+            await CargarDatosCliente(false);
+            if (imprimirComprobante) VerFactura(facturaId);
+        }
+        catch (AvisoLimiteFacturacionException ex) { avisoLimiteArca = ex.Message; }
+        catch (Exception ex) { error = $"No se completó la factura ARCA: {ex.Message}. El estado del cobro no cambió."; await CargarDatosCliente(false); }
+        finally { registrandoPago = false; }
     }
 
     private void LimpiarMensajes()

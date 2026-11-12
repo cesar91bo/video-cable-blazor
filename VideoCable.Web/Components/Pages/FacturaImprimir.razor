@@ -25,6 +25,10 @@ else if (!string.IsNullOrWhiteSpace(error))
 }
 else if (factura is not null)
 {
+    @if (factura.TipoComprobante == TipoComprobante.FacturaX)
+    {
+        <div class="alert alert-info no-print">Este cargo es interno. Para obtener la factura fiscal, use Facturar / recuperar ARCA desde Cobranza.</div>
+    }
     <div class="acciones no-print">
         <button class="btn btn-outline-secondary" @onclick="Volver">
             Volver
@@ -238,7 +242,7 @@ else if (factura is not null)
             TipoComprobante.FacturaA => "Factura A",
             TipoComprobante.FacturaB => "Factura B",
             TipoComprobante.FacturaC => "Factura C",
-            _ => "Factura X"
+            _ => "Comprobante interno X"
         };
     }
 

@@ -337,6 +337,10 @@ else
                             </td>
 
                             <td class="text-end">
+                                @if (factura.EstadoCobranza is EstadoCobranzaFactura.Pendiente or EstadoCobranzaFactura.Parcial)
+                                {
+                                    <a class="btn btn-sm btn-outline-success" href="@($"/cobranza?clienteId={factura.ClienteId}")">Cobrar</a>
+                                }
                                 @if (factura.TipoComprobante == TipoComprobante.FacturaX)
                                 {
                                     <button class="btn btn-sm btn-outline-primary"
