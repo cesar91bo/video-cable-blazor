@@ -1,0 +1,9 @@
+# Prioridades de desarrollo
+
+Este orden surge de la revisión del repositorio. Cada cambio funcional requiere su propio alcance y verificación.
+
+1. **Adoptar la documentación y asegurar la línea base.** Revisar `AGENTS.md` en un chat nuevo desde la raíz. Ejecutar build y los dos checks actuales en CI. Preservar una ejecución SQL reproducible en una base desechable. [Pruebas](testing.md).
+2. **Atender riesgos de producción y fiscales.** Evaluar una actualización compatible para los avisos de `System.Security.Cryptography.Pkcs` y volver a probar firma, certificados y WSAA. Confirmar el control de acceso del despliegue a caja, emisión y configuración. Alinear la guía de identificación del consumidor final con la regla aprobada y su referencia oficial. Diseñar la aplicación de migraciones y recuperación de claves en un paso controlado. [Aviso moderado](https://github.com/advisories/GHSA-2fmv-rv2c-59x7), [aviso alto](https://github.com/advisories/GHSA-846f-f764-76mx).
+3. **Ampliar cobertura a medida que cambien los módulos.** Incorporar xUnit para nuevas regresiones y SQL Server para comportamiento relacional. Cuando una tarea lo justifique, aislar la generación de facturas o las consultas concurrentes de los componentes Razor y mantener los servicios existentes como referencia. [Arquitectura](architecture.md).
+4. **Pilotear skills de a una.** Activar el borrador de ARCA si hay trabajo recurrente de emisión. Evaluar una skill externa de Blazor o EF Core para la siguiente tarea representativa y medir si cambia la calidad de la validación. Crear una skill de migraciones solo si la revisión se vuelve repetitiva. [Plan de skills](codex-skills.md).
+5. **Evaluar futuras reglas comerciales.** Detallar notas de crédito/débito, recargos y automatización de morosidad con ejemplos y criterios acordados. [Reglas de negocio](business-rules.md).

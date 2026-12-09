@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 
 @using Microsoft.EntityFrameworkCore
+@using System.Globalization
 @using VideoCable.Domain.Entities
 @using VideoCable.Domain.Enums
 @using VideoCable.Infrastructure.Data
@@ -250,9 +251,29 @@
 }
 else
 {
+    var facturasVisibles = FiltrarFacturas(facturas);
+
     <div class="card mt-4">
         <div class="card-header">
-            Facturas del período @periodoMes.ToString("00")/@periodoAnio
+            Facturas del período @periodoConsultado.Mes.ToString("00")/@periodoConsultado.Anio
+        </div>
+
+        <div class="card-body">
+            <div class="row">
+                <div class="col-md-6 col-xl-4">
+                    <label class="form-label" for="buscar-cliente-facturas">Buscar cliente</label>
+                    <div class="input-group">
+                        <input id="buscar-cliente-facturas" type="search" class="form-control"
+                               placeholder="Nombre, código, documento o CUIT"
+                               @bind="busquedaClienteFacturas" @bind:event="oninput" />
+                        <button type="button" class="btn btn-outline-secondary"
+                                disabled="@string.IsNullOrEmpty(busquedaClienteFacturas)"
+                                @onclick="() => busquedaClienteFacturas = string.Empty">
+                            Limpiar
+                        </button>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <div class="table-responsive grid-scroll">
@@ -272,9 +293,20 @@ else
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var factura in facturas)
+                    @if (facturasVisibles.Count == 0)
                     {
                         <tr>
+                            <td colspan="10" class="text-center text-muted py-3" role="status">
+                                @(facturas.Count == 0
+                                    ? "No hay facturas para este período."
+                                    : "No se encontraron facturas para ese cliente en este período.")
+                            </td>
+                        </tr>
+                    }
+                    @foreach (var fila in facturasVisibles)
+                    {
+                        var factura = fila.Factura;
+                        <tr @key="factura.Id">
                             <td>@factura.FechaEmision.ToString("dd/MM/yyyy")</td>
                             <td>@factura.ClienteNombreSnapshot</td>
                             <td>@factura.ServicioDescripcionSnapshot</td>
@@ -378,7 +410,10 @@ else
     private int periodoMes = DateTime.Today.Month;
     private int periodoAnio = DateTime.Today.Year;
 
-    private List<Factura>? facturas;
+    private static readonly CompareInfo ComparadorCliente = CultureInfo.GetCultureInfo("es-AR").CompareInfo;
+    private (int Mes, int Anio) periodoConsultado;
+    private List<FacturaDelPeriodo>? facturas;
+    private string busquedaClienteFacturas = string.Empty;
     private string? mensaje;
     private string? error;
     private List<string> erroresValidacion = new();
@@ -566,11 +601,29 @@ else
         error = null;
         erroresValidacion.Clear();
 
+        var (mes, anio) = (periodoMes, periodoAnio);
         facturas = await DbContext.Facturas
             .AsNoTracking()
-            .Where(x => x.PeriodoAnio == periodoAnio && x.PeriodoMes == periodoMes)
+            .Where(x => x.PeriodoAnio == anio && x.PeriodoMes == mes)
             .OrderBy(x => x.ClienteNombreSnapshot)
+            .Select(x => new FacturaDelPeriodo(x, x.Cliente.Codigo))
             .ToListAsync();
+        periodoConsultado = (mes, anio);
+    }
+
+    private List<FacturaDelPeriodo> FiltrarFacturas(List<FacturaDelPeriodo> facturasPeriodo)
+    {
+        var texto = busquedaClienteFacturas.Trim();
+        if (texto.Length == 0)
+            return facturasPeriodo;
+
+        return facturasPeriodo.Where(fila =>
+            ComparadorCliente.IndexOf(fila.Factura.ClienteNombreSnapshot, texto,
+                CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0 ||
+            fila.CodigoCliente.ToString(CultureInfo.InvariantCulture).Contains(texto, StringComparison.Ordinal) ||
+            fila.Factura.ClienteDocumentoSnapshot?.Contains(texto, StringComparison.Ordinal) == true ||
+            fila.Factura.ClienteCuitSnapshot?.Contains(texto, StringComparison.Ordinal) == true)
+            .ToList();
     }
 
     private async Task ConvertirFacturaB(int facturaId)
@@ -956,6 +1009,8 @@ else
             Console.WriteLine(ex.ToString());
         }
     }
+
+    private sealed record FacturaDelPeriodo(Factura Factura, int CodigoCliente);
 
     private class ResultadoGeneracion
     {
