@@ -2,6 +2,7 @@ using VideoCable.Web.Components;
 using Microsoft.EntityFrameworkCore;
 using VideoCable.Infrastructure.Data;
 using VideoCable.Infrastructure.Data.Seed;
+using VideoCable.Infrastructure.Services;
 using VideoCable.Infrastructure.Services.Arca;
 using Microsoft.AspNetCore.DataProtection;
 
@@ -27,7 +28,8 @@ builder.Services.AddScoped<ArcaWsfeClient>();
 builder.Services.AddScoped<ArcaCertificadoService>();
 builder.Services.AddScoped<ArcaAuthService>();
 builder.Services.AddScoped<ArcaFacturaService>();
-builder.Services.AddScoped<VideoCable.Infrastructure.Services.CobranzaService>();
+builder.Services.AddScoped<CobranzaService>();
+builder.Services.AddScoped<CajaDiariaService>();
 
 var app = builder.Build();
 

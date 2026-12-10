@@ -10,6 +10,7 @@
 @using VideoCable.Infrastructure.Services.Arca
 
 @inject AppDbContext DbContext
+@inject IDbContextFactory<AppDbContext> DbFactory
 @inject ArcaFacturaService ArcaFacturaService
 @inject NavigationManager Navigation
 @inject IJSRuntime JSRuntime
@@ -54,7 +55,7 @@
         <div class="row g-3">
             <div class="col-md-2">
                 <label class="form-label">Mes</label>
-                <select class="form-select" @bind="periodoMes">
+                <select class="form-select" disabled="@generandoFacturas" @bind="periodoMes">
                     @for (var mes = 1; mes <= 12; mes++)
                     {
                         <option value="@mes">@mes.ToString("00")</option>
@@ -64,21 +65,21 @@
 
             <div class="col-md-2">
                 <label class="form-label">Año</label>
-                <InputNumber class="form-control" @bind-Value="periodoAnio" />
+                <InputNumber class="form-control" disabled="@generandoFacturas" @bind-Value="periodoAnio" />
             </div>
 
             <div class="col-md-4 d-flex align-items-end gap-2">
-                <button class="btn btn-primary" @onclick="GenerarFacturas">
-                    Generar facturas
+                <button class="btn btn-primary" disabled="@(generandoFacturas || consultandoPeriodo || mostrandoCargaManual)" @onclick="GenerarFacturas">
+                    @(generandoFacturas ? "Generando facturas..." : "Generar facturas")
                 </button>
 
-                <button class="btn btn-outline-secondary" @onclick="CargarFacturasPeriodo">
+                <button class="btn btn-outline-secondary" disabled="@(generandoFacturas || consultandoPeriodo)" @onclick="CargarFacturasPeriodo">
                     Consultar período
                 </button>
             </div>
 
             <div class="mt-3">
-                <button class="btn btn-outline-primary" @onclick="MostrarCargaManual">
+                <button class="btn btn-outline-primary" disabled="@generandoFacturas" @onclick="MostrarCargaManual">
                     Cargar factura manual
                 </button>
             </div>
@@ -419,6 +420,8 @@ else
     private List<string> erroresValidacion = new();
 
     private ResultadoGeneracion? resultadoGeneracion;
+    private bool generandoFacturas;
+    private bool consultandoPeriodo;
 
     private bool mostrandoCargaManual;
 
@@ -452,19 +455,25 @@ else
 
     private async Task GenerarFacturas()
     {
+        if (generandoFacturas || consultandoPeriodo || mostrandoCargaManual)
+            return;
+
+        var (mes, anio) = (periodoMes, periodoAnio);
         mensaje = null;
         error = null;
         erroresValidacion.Clear();
         resultadoGeneracion = null;
 
-        ValidarPeriodo();
+        ValidarPeriodo(mes, anio);
 
         if (erroresValidacion.Any())
             return;
 
+        generandoFacturas = true;
         try
         {
-            var empresa = await DbContext.Empresas
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var empresa = await db.Empresas
                 .AsNoTracking()
                 .FirstOrDefaultAsync(x => x.Activa);
 
@@ -474,7 +483,7 @@ else
                 return;
             }
 
-            var suscripciones = await DbContext.Suscripciones
+            var suscripciones = await db.Suscripciones
                 .AsNoTracking()
                 .Include(x => x.Cliente)
                 .Include(x => x.ServicioPlan)
@@ -488,12 +497,12 @@ else
 
             foreach (var suscripcion in suscripciones)
             {
-                var yaExiste = await DbContext.Facturas
+                var yaExiste = await db.Facturas
                     .AsNoTracking()
                     .AnyAsync(x =>
                         x.SuscripcionId == suscripcion.Id &&
-                        x.PeriodoAnio == periodoAnio &&
-                        x.PeriodoMes == periodoMes);
+                        x.PeriodoAnio == anio &&
+                        x.PeriodoMes == mes);
 
                 if (yaExiste)
                 {
@@ -504,7 +513,7 @@ else
                 var total = suscripcion.PrecioActualSnapshot;
 
                 var fechaEmision = DateTime.Today;
-                var fechaVencimiento = new DateTime(periodoAnio, periodoMes, 1)
+                var fechaVencimiento = new DateTime(anio, mes, 1)
                     .AddMonths(1)
                     .AddDays(9);
 
@@ -518,8 +527,8 @@ else
                     ClienteId = suscripcion.ClienteId,
                     SuscripcionId = suscripcion.Id,
 
-                    PeriodoAnio = periodoAnio,
-                    PeriodoMes = periodoMes,
+                    PeriodoAnio = anio,
+                    PeriodoMes = mes,
 
                     FechaEmision = fechaEmision,
                     FechaVencimiento = fechaVencimiento,
@@ -555,8 +564,8 @@ else
                     SuscripcionId = suscripcion.Id,
                     ServicioPlanId = suscripcion.ServicioPlanId,
                     Descripcion = string.IsNullOrWhiteSpace(suscripcion.DireccionInstalacion)
-                        ? $"{suscripcion.ServicioPlan.Descripcion} - período {periodoMes:00}/{periodoAnio}"
-                        : $"{suscripcion.ServicioPlan.Descripcion} - {suscripcion.DireccionInstalacion} - período {periodoMes:00}/{periodoAnio}",
+                        ? $"{suscripcion.ServicioPlan.Descripcion} - período {mes:00}/{anio}"
+                        : $"{suscripcion.ServicioPlan.Descripcion} - {suscripcion.DireccionInstalacion} - período {mes:00}/{anio}",
                     Cantidad = 1,
                     PrecioUnitario = total,
                     AlicuotaIva = 0,
@@ -565,12 +574,12 @@ else
                     Total = total
                 });
 
-                DbContext.Facturas.Add(factura);
+                db.Facturas.Add(factura);
 
                 generadas++;
             }
 
-            await DbContext.SaveChangesAsync();
+            await db.SaveChangesAsync();
 
             resultadoGeneracion = new ResultadoGeneracion
             {
@@ -581,7 +590,7 @@ else
 
             mensaje = "Proceso de facturación finalizado.";
 
-            await CargarFacturasPeriodo();
+            await ConsultarFacturas(mes, anio);
         }
         catch (DbUpdateException ex)
         {
@@ -590,19 +599,42 @@ else
         }
         catch (Exception ex)
         {
-            error = $"Error al generar facturación: {ex.Message}";
+            error = resultadoGeneracion is null
+                ? $"Error al generar facturación: {ex.Message}"
+                : $"La generación terminó, pero no se pudo actualizar el listado: {ex.Message}";
             Console.WriteLine(ex.ToString());
+        }
+        finally
+        {
+            generandoFacturas = false;
         }
     }
 
     private async Task CargarFacturasPeriodo()
     {
+        if (generandoFacturas || consultandoPeriodo)
+            return;
+
         mensaje = null;
         error = null;
         erroresValidacion.Clear();
 
         var (mes, anio) = (periodoMes, periodoAnio);
-        facturas = await DbContext.Facturas
+        consultandoPeriodo = true;
+        try
+        {
+            await ConsultarFacturas(mes, anio);
+        }
+        finally
+        {
+            consultandoPeriodo = false;
+        }
+    }
+
+    private async Task ConsultarFacturas(int mes, int anio)
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        facturas = await db.Facturas
             .AsNoTracking()
             .Where(x => x.PeriodoAnio == anio && x.PeriodoMes == mes)
             .OrderBy(x => x.ClienteNombreSnapshot)
@@ -714,17 +746,20 @@ else
             .ToListAsync();
     }
 
-    private void ValidarPeriodo()
+    private void ValidarPeriodo(int mes, int anio)
     {
-        if (periodoMes < 1 || periodoMes > 12)
+        if (mes < 1 || mes > 12)
             erroresValidacion.Add("El mes no es válido.");
 
-        if (periodoAnio < 2020 || periodoAnio > 2100)
+        if (anio < 2020 || anio > 2100)
             erroresValidacion.Add("El año no es válido.");
     }
 
     private void MostrarCargaManual()
     {
+        if (generandoFacturas)
+            return;
+
         mostrandoCargaManual = true;
 
         mensaje = null;

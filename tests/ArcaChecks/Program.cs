@@ -1,4 +1,6 @@
+using System.Data.Common;
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -7,6 +9,7 @@ using System.Xml.Linq;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,6 +18,7 @@ using Microsoft.JSInterop;
 using VideoCable.Domain.Entities;
 using VideoCable.Domain.Enums;
 using VideoCable.Infrastructure.Data;
+using VideoCable.Infrastructure.Data.Seed;
 using VideoCable.Infrastructure.Services.Arca;
 using VideoCable.Infrastructure.Services;
 
@@ -103,14 +107,43 @@ if (args.Contains("--sql"))
         await crear.ExecuteNonQueryAsync();
     }
     var builder = new SqlConnectionStringBuilder(master) { InitialCatalog = nombre };
-    var testFactory = new Factory(new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(builder.ConnectionString).Options);
+    var pausaFacturacion = new PausaFacturacion();
+    var testFactory = new Factory(new DbContextOptionsBuilder<AppDbContext>().UseSqlServer(builder.ConnectionString)
+        .AddInterceptors(pausaFacturacion).Options);
     var testSecretos = new ArcaSecretos(new EphemeralDataProtectionProvider(), testFactory);
     var server = new Simulador(); var transport = new HttpFactory(server);
     var auth = new ArcaAuthService(testFactory, transport, testSecretos);
     var servicio = new ArcaFacturaService(testFactory, auth, new ArcaWsfeClient(transport));
     try
     {
-        await using (var db = testFactory.CreateDbContext()) { await db.Database.MigrateAsync(); }
+        await using (var db = testFactory.CreateDbContext())
+        {
+            await DatabaseSeeder.SeedAsync(db);
+            var inicial = await db.Empresas.SingleAsync();
+            Verificar(inicial.Activa && !string.IsNullOrWhiteSpace(inicial.RazonSocial),
+                "La instalación vacía debe crear la empresa inicial.");
+            inicial.Direccion = "Dirección de prueba actualizada";
+            inicial.Email = "empresa@example.test";
+            await db.SaveChangesAsync();
+        }
+        await using (var db = testFactory.CreateDbContext())
+        {
+            await DatabaseSeeder.SeedAsync(db);
+            var existente = await db.Empresas.SingleAsync();
+            Verificar(existente.Direccion == "Dirección de prueba actualizada" && existente.Email == "empresa@example.test",
+                "El arranque debe respetar los datos editados de la empresa.");
+            existente.Cuit = "20000000001";
+            await db.SaveChangesAsync();
+        }
+        await using (var db = testFactory.CreateDbContext())
+        {
+            await DatabaseSeeder.SeedAsync(db);
+            var existente = await db.Empresas.SingleAsync();
+            Verificar(existente.Cuit == "20000000001",
+                "El arranque debe conservar una empresa con otro CUIT sin recrear la empresa inicial.");
+            db.Empresas.Remove(existente);
+            await db.SaveChangesAsync();
+        }
         var empresa = Crear().Empresa; var cliente = Crear().Cliente;
         var plan = new ServicioPlan { Descripcion = "Internet", TipoServicio = TipoServicio.Internet, PrecioActual = 1210 };
         var caja = new CajaDistribucion { Descripcion = "Caja de prueba" };
@@ -232,6 +265,93 @@ if (args.Contains("--sql"))
         await using (var db = testFactory.CreateDbContext()) { var receptor = await db.Clientes.SingleAsync(); receptor.NumeroDocumento = "123456789"; await db.SaveChangesAsync(); }
         await RechazarAsync(async () => await cobros.RegistrarAsync(cliente.Id, 710m, 710m, MedioPagoTipo.Efectivo, null, null, true), "Datos fiscales inválidos deben abortar antes de registrar el pago.");
         await using (var db = testFactory.CreateDbContext()) Verificar(await db.Pagos.CountAsync() == 4 && await db.MovimientosCaja.CountAsync() == 4, "El intento con datos inválidos no deja pagos o movimientos parciales.");
+
+        var cajaDiaria = new CajaDiariaService(testFactory);
+        int cajaAnteriorId;
+        await using (var db = testFactory.CreateDbContext())
+        {
+            cajaAnteriorId = (await db.CajasDiarias.SingleAsync(x => x.Estado == EstadoCajaDiaria.Abierta)).Id;
+            var anuladaFiscal = Crear(10);
+            var eliminada = Crear(11);
+            var sinSaldo = Crear(12);
+            foreach (var factura in new[] { anuladaFiscal, eliminada, sinSaldo })
+            {
+                factura.Empresa = null!;
+                factura.Cliente = null!;
+                factura.EmpresaId = empresa.Id;
+                factura.ClienteId = cliente.Id;
+                factura.SuscripcionId = suscripcion.Id;
+                factura.EstadoCobranza = EstadoCobranzaFactura.Pendiente;
+                db.Facturas.Add(factura);
+            }
+            anuladaFiscal.EstadoFiscal = EstadoFiscalFactura.Anulada;
+            eliminada.IsDeleted = true;
+            sinSaldo.Total = 0;
+            sinSaldo.Items.Clear();
+            await db.SaveChangesAsync();
+
+            var pendientes = await db.Facturas.PendientesDeCobro().Where(x => x.ClienteId == cliente.Id)
+                .Select(x => new { x.PeriodoMes, Saldo = x.Total - x.PagoAplicaciones.Sum(p => p.MontoAplicado) })
+                .ToListAsync();
+            Verificar(pendientes is [{ PeriodoMes: 9, Saldo: 710m }], "La deuda incluye el saldo parcial y excluye anuladas, eliminadas y sin saldo.");
+        }
+
+        await cajaDiaria.CerrarAsync(cajaAnteriorId, 0, null);
+        await cajaDiaria.AbrirAsync(100, null);
+        int cajaActualId;
+        await using (var db = testFactory.CreateDbContext())
+            cajaActualId = (await db.CajasDiarias.SingleAsync(x => x.Estado == EstadoCajaDiaria.Abierta)).Id;
+
+        await RechazarAsync(() => cajaDiaria.RegistrarMovimientoAsync(cajaAnteriorId, TipoMovimientoCaja.Ingreso, 1, "Caja cerrada"),
+            "Una pantalla desactualizada no puede registrar movimientos en una caja cerrada.");
+        await RechazarAsync(() => cobros.RegistrarAsync(cliente.Id, 50, 710, MedioPagoTipo.Efectivo, null, null, false, cajaAnteriorId),
+            "Un cobro de una pantalla desactualizada no debe pasar a la caja nueva.");
+        await cobros.RegistrarAsync(cliente.Id, 50, 710, MedioPagoTipo.Efectivo, null, null, false, cajaActualId);
+        await cajaDiaria.RegistrarMovimientoAsync(cajaActualId, TipoMovimientoCaja.Egreso, 20, "Egreso de prueba");
+        var diferencia = await cajaDiaria.CerrarAsync(cajaActualId, 127, null);
+        await using (var db = testFactory.CreateDbContext())
+        {
+            var cierre = await db.CajasDiarias.SingleAsync(x => x.Id == cajaActualId);
+            Verificar(cierre.Estado == EstadoCajaDiaria.Cerrada && cierre.MontoSistema == 130 && cierre.Diferencia == -3 && diferencia == -3,
+                "El cierre debe sumar la apertura, incorporar el cobro reciente y descontar el egreso.");
+        }
+        await RechazarAsync(() => cajaDiaria.CerrarAsync(cajaActualId, 500, null), "Un segundo cierre no debe sobrescribir el saldo persistido.");
+
+        var tipoFacturacion = typeof(VideoCable.Web.Components.Pages.FacturacionMensual);
+        await Renderizar(tipoFacturacion, ParameterView.Empty);
+        var pantallaFacturacion = renderer.Facturacion ?? throw new InvalidOperationException("Pantalla de facturación ausente.");
+        const BindingFlags internos = BindingFlags.Instance | BindingFlags.NonPublic;
+        var campoMes = tipoFacturacion.GetField("periodoMes", internos)!;
+        var campoAnio = tipoFacturacion.GetField("periodoAnio", internos)!;
+        var generar = tipoFacturacion.GetMethod("GenerarFacturas", internos)!;
+        pausaFacturacion.Activa = true;
+        var lote = renderer.Dispatcher.InvokeAsync(() =>
+        {
+            campoMes.SetValue(pantallaFacturacion, 4);
+            campoAnio.SetValue(pantallaFacturacion, 2040);
+            return (Task)generar.Invoke(pantallaFacturacion, null)!;
+        });
+        try
+        {
+            await pausaFacturacion.ConsultaIniciada.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await renderer.Dispatcher.InvokeAsync(() =>
+            {
+                campoMes.SetValue(pantallaFacturacion, 11);
+                campoAnio.SetValue(pantallaFacturacion, 2041);
+            });
+        }
+        finally
+        {
+            pausaFacturacion.Continuar.TrySetResult();
+        }
+        await lote;
+        await using (var db = testFactory.CreateDbContext())
+        {
+            var emitida = await db.Facturas.Include(x => x.Items).SingleAsync(x => x.PeriodoAnio == 2040);
+            Verificar(emitida.PeriodoMes == 4 && emitida.FechaVencimiento == new DateTime(2040, 5, 10) &&
+                emitida.Items.Single().Descripcion.Contains("04/2040") && !await db.Facturas.AnyAsync(x => x.PeriodoAnio == 2041),
+                "El lote conserva el mes y año iniciales en la factura, su vencimiento y los ítems.");
+        }
     }
     finally
     {
@@ -243,6 +363,25 @@ if (args.Contains("--sql"))
 Console.WriteLine($"ARCA: {verificaciones} comprobaciones correctas. Servicios de ARCA simulados; no se emitieron facturas reales.");
 
 sealed class Factory(DbContextOptions<AppDbContext> options) : IDbContextFactory<AppDbContext> { public AppDbContext CreateDbContext() => new(options); }
+
+sealed class PausaFacturacion : DbCommandInterceptor
+{
+    public bool Activa { get; set; }
+    public TaskCompletionSource ConsultaIniciada { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Continuar { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+        CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+        if (Activa && command.CommandText.Contains("FROM [Empresas]", StringComparison.Ordinal))
+        {
+            Activa = false;
+            ConsultaIniciada.TrySetResult();
+            await Continuar.Task.WaitAsync(cancellationToken);
+        }
+        return result;
+    }
+}
 sealed class HttpFactory(HttpMessageHandler handler) : IHttpClientFactory { public HttpClient CreateClient(string name) => new(handler, disposeHandler: false); }
 sealed class Simulador : HttpMessageHandler
 {
@@ -294,5 +433,14 @@ sealed class NavegacionPrueba : NavigationManager
 sealed class RenderizadorPruebas(IServiceProvider servicios, ILoggerFactory logger)
     : Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure.StaticHtmlRenderer(servicios, logger)
 {
-    protected override IComponent ResolveComponentForRenderMode(Type tipo, int? parentId, IComponentActivator activador, IComponentRenderMode modo) => activador.CreateInstance(tipo);
+    public VideoCable.Web.Components.Pages.FacturacionMensual? Facturacion { get; private set; }
+
+    protected override IComponent ResolveComponentForRenderMode(Type tipo, int? parentId, IComponentActivator activador, IComponentRenderMode modo)
+    {
+        var component = activador.CreateInstance(tipo);
+        if (component is VideoCable.Web.Components.Pages.FacturacionMensual facturacion)
+            Facturacion = facturacion;
+
+        return component;
+    }
 }

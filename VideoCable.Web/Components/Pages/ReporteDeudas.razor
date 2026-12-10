@@ -249,13 +249,11 @@ else
         {
             var facturas = await DbContext.Facturas
                 .AsNoTracking()
+                .PendientesDeCobro()
                 .Include(x => x.Cliente)
                 .Include(x => x.Suscripcion)
                     .ThenInclude(x => x.ServicioPlan)
                 .Include(x => x.PagoAplicaciones)
-                .Where(x =>
-                    x.EstadoCobranza == EstadoCobranzaFactura.Pendiente ||
-                    x.EstadoCobranza == EstadoCobranzaFactura.Parcial)
                 .ToListAsync();
 
             var query = facturas
@@ -264,8 +262,7 @@ else
                     Factura = x,
                     Pagado = x.PagoAplicaciones.Sum(p => p.MontoAplicado),
                     Saldo = x.Total - x.PagoAplicaciones.Sum(p => p.MontoAplicado)
-                })
-                .Where(x => x.Saldo > 0);
+                });
 
             // Filtrar las facturas antes de calcular deuda, períodos y estado.
             // Así, al elegir cable no se suma la deuda de internet del mismo cliente.

@@ -379,7 +379,7 @@ else
     {
         cajaAbierta = await DbContext.CajasDiarias
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Estado == EstadoCajaDiaria.Abierta);
+            .FirstOrDefaultAsync(x => x.Estado == EstadoCajaDiaria.Abierta && !x.IsDeleted);
     }
 
     private void VerFactura(int facturaId)
@@ -441,10 +441,8 @@ else
         facturasPendientes = await DbContext.Facturas
             .AsNoTracking()
             .Include(x => x.PagoAplicaciones)
-            .Where(x =>
-                x.ClienteId == clienteSeleccionadoId && !x.IsDeleted && x.EstadoFiscal != EstadoFiscalFactura.Anulada &&
-                (x.EstadoCobranza == EstadoCobranzaFactura.Pendiente ||
-                 x.EstadoCobranza == EstadoCobranzaFactura.Parcial))
+            .PendientesDeCobro()
+            .Where(x => x.ClienteId == clienteSeleccionadoId)
             .OrderBy(x => x.PeriodoAnio)
             .ThenBy(x => x.PeriodoMes)
             .ToListAsync();
@@ -472,12 +470,13 @@ else
         LimpiarMensajes();
         facturaAvisoArcaId = null;
         if (clienteSeleccionado is null) { error = "Seleccione un cliente y consulte su deuda."; return; }
+        if (cajaAbierta is not { } caja) { error = "Abra Caja diaria antes de registrar el cobro."; return; }
         registrandoPago = true;
         int? pagoGuardado = null;
         try
         {
             var cobro = await Cobros.RegistrarAsync(clienteSeleccionado.Id, montoCobrado, deudaTotal,
-                medioPago, referenciaPago, observacionesPago, emitirArca);
+                medioPago, referenciaPago, observacionesPago, emitirArca, caja.Id);
             pagoGuardado = cobro.PagoId;
             montoCobrado = 0;
             referenciaPago = null;

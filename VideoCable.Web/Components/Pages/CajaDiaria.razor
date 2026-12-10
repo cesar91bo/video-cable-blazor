@@ -5,9 +5,11 @@
 @using VideoCable.Domain.Entities
 @using VideoCable.Domain.Enums
 @using VideoCable.Infrastructure.Data
+@using VideoCable.Infrastructure.Services
 @using CajaDiariaEntity = VideoCable.Domain.Entities.CajaDiaria
 
-@inject AppDbContext DbContext
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject CajaDiariaService CajaService
 
 <PageTitle>Caja diaria</PageTitle>
 
@@ -26,18 +28,6 @@
 @if (!string.IsNullOrWhiteSpace(error))
 {
     <div class="alert alert-danger mt-3">@error</div>
-}
-
-@if (erroresValidacion.Any())
-{
-    <div class="alert alert-warning mt-3">
-        <ul class="mb-0">
-            @foreach (var item in erroresValidacion)
-            {
-                <li>@item</li>
-            }
-        </ul>
-    </div>
 }
 
 @if (cajaAbierta is null)
@@ -60,7 +50,7 @@
                 </div>
 
                 <div class="col-md-3 d-flex align-items-end">
-                    <button class="btn btn-primary" @onclick="AbrirCaja">
+                    <button class="btn btn-primary" disabled="@ocupada" @onclick="AbrirCaja">
                         Abrir caja
                     </button>
                 </div>
@@ -135,7 +125,7 @@ else
                 </div>
 
                 <div class="col-md-2 d-flex align-items-end">
-                    <button class="btn btn-outline-primary" @onclick="RegistrarMovimiento">
+                    <button class="btn btn-outline-primary" disabled="@ocupada" @onclick="RegistrarMovimiento">
                         Registrar
                     </button>
                 </div>
@@ -161,7 +151,7 @@ else
                 </div>
 
                 <div class="col-md-3 d-flex align-items-end">
-                    <button class="btn btn-danger" @onclick="CerrarCaja">
+                    <button class="btn btn-danger" disabled="@ocupada" @onclick="CerrarCaja">
                         Cerrar caja
                     </button>
                 </div>
@@ -229,7 +219,7 @@ else
 
     private string? mensaje;
     private string? error;
-    private List<string> erroresValidacion = new();
+    private bool ocupada;
 
     protected override async Task OnInitializedAsync()
     {
@@ -238,19 +228,20 @@ else
 
     private async Task CargarCaja()
     {
-        cajaAbierta = await DbContext.CajasDiarias
+        await using var db = await DbFactory.CreateDbContextAsync();
+        cajaAbierta = await db.CajasDiarias
             .AsNoTracking()
-            .FirstOrDefaultAsync(x => x.Estado == EstadoCajaDiaria.Abierta);
+            .FirstOrDefaultAsync(x => x.Estado == EstadoCajaDiaria.Abierta && !x.IsDeleted);
 
         if (cajaAbierta is not null)
         {
-            movimientos = await DbContext.MovimientosCaja
+            movimientos = await db.MovimientosCaja
                 .AsNoTracking()
-                .Where(x => x.CajaDiariaId == cajaAbierta.Id)
+                .Where(x => x.CajaDiariaId == cajaAbierta.Id && !x.IsDeleted)
                 .OrderByDescending(x => x.Fecha)
                 .ToListAsync();
 
-            CalcularMontoSistema();
+            montoSistema = CajaDiariaService.CalcularMontoSistema(movimientos);
         }
         else
         {
@@ -259,160 +250,70 @@ else
         }
     }
 
-    private async Task AbrirCaja()
+    private Task AbrirCaja() => EjecutarOperacion(async () =>
     {
-        LimpiarMensajes();
-
-        if (montoInicial < 0)
-            erroresValidacion.Add("El monto inicial no puede ser negativo.");
-
-        if (erroresValidacion.Any())
-            return;
-
-        var yaHayCajaAbierta = await DbContext.CajasDiarias
-            .AnyAsync(x => x.Estado == EstadoCajaDiaria.Abierta);
-
-        if (yaHayCajaAbierta)
-        {
-            error = "Ya existe una caja abierta.";
-            return;
-        }
-
-        var caja = new CajaDiariaEntity
-        {
-            FechaApertura = DateTime.Now,
-            MontoInicial = montoInicial,
-            Estado = EstadoCajaDiaria.Abierta,
-            ObservacionesApertura = observacionesApertura,
-            CreatedAt = DateTime.Now
-        };
-
-        DbContext.CajasDiarias.Add(caja);
-
-        if (montoInicial > 0)
-        {
-            DbContext.MovimientosCaja.Add(new MovimientoCaja
-            {
-                CajaDiaria = caja,
-                Tipo = TipoMovimientoCaja.Ajuste,
-                Fecha = DateTime.Now,
-                Monto = montoInicial,
-                Concepto = "Monto inicial de caja",
-                CreatedAt = DateTime.Now
-            });
-        }
-
-        await DbContext.SaveChangesAsync();
-
+        await CajaService.AbrirAsync(montoInicial, observacionesApertura);
         mensaje = "Caja abierta correctamente.";
         montoInicial = 0;
         observacionesApertura = null;
+    });
 
-        await CargarCaja();
-    }
-
-    private async Task RegistrarMovimiento()
+    private Task RegistrarMovimiento() => EjecutarOperacion(async () =>
     {
-        LimpiarMensajes();
-
-        if (cajaAbierta is null)
-        {
-            error = "No hay una caja abierta.";
-            return;
-        }
-
-        if (montoMovimiento <= 0)
-            erroresValidacion.Add("El monto debe ser mayor a cero.");
-
-        if (string.IsNullOrWhiteSpace(conceptoMovimiento))
-            erroresValidacion.Add("El concepto es obligatorio.");
-
-        if (erroresValidacion.Any())
-            return;
-
-        DbContext.MovimientosCaja.Add(new MovimientoCaja
-        {
-            CajaDiariaId = cajaAbierta.Id,
-            Tipo = tipoMovimiento,
-            Fecha = DateTime.Now,
-            Monto = montoMovimiento,
-            Concepto = conceptoMovimiento?.Trim() ?? "",
-            CreatedAt = DateTime.Now
-        });
-
-        await DbContext.SaveChangesAsync();
+        var cajaId = cajaAbierta?.Id ?? throw new InvalidOperationException("No hay una caja abierta.");
+        await CajaService.RegistrarMovimientoAsync(cajaId, tipoMovimiento, montoMovimiento, conceptoMovimiento ?? "");
 
         mensaje = "Movimiento registrado correctamente.";
         montoMovimiento = 0;
         conceptoMovimiento = null;
         tipoMovimiento = TipoMovimientoCaja.Ingreso;
+    });
 
-        await CargarCaja();
-    }
-
-    private async Task CerrarCaja()
+    private Task CerrarCaja() => EjecutarOperacion(async () =>
     {
-        LimpiarMensajes();
-
-        if (cajaAbierta is null)
-        {
-            error = "No hay una caja abierta.";
-            return;
-        }
-
-        if (montoFinalInformado < 0)
-            erroresValidacion.Add("El monto final informado no puede ser negativo.");
-
-        if (erroresValidacion.Any())
-            return;
-
-        var caja = await DbContext.CajasDiarias
-            .FirstAsync(x => x.Id == cajaAbierta.Id);
-
-        CalcularMontoSistema();
-
-        caja.FechaCierre = DateTime.Now;
-        caja.MontoFinalInformado = montoFinalInformado;
-        caja.MontoSistema = montoSistema;
-        caja.Diferencia = montoFinalInformado - montoSistema;
-        caja.ObservacionesCierre = observacionesCierre;
-        caja.Estado = EstadoCajaDiaria.Cerrada;
-        caja.UpdatedAt = DateTime.Now;
-
-        await DbContext.SaveChangesAsync();
-
-        mensaje = $"Caja cerrada correctamente. Diferencia: {(montoFinalInformado - montoSistema).ToString("C0")}";
-
+        var cajaId = cajaAbierta?.Id ?? throw new InvalidOperationException("No hay una caja abierta.");
+        var diferencia = await CajaService.CerrarAsync(cajaId, montoFinalInformado, observacionesCierre);
+        mensaje = $"Caja cerrada correctamente. Diferencia: {diferencia:C2}";
         montoFinalInformado = 0;
         observacionesCierre = null;
+    });
 
-        await CargarCaja();
-    }
-
-    private void CalcularMontoSistema()
+    private async Task EjecutarOperacion(Func<Task> operar)
     {
-        if (cajaAbierta is null)
-        {
-            montoSistema = 0;
+        if (ocupada)
             return;
-        }
 
-        var ingresos = movimientos
-            .Where(x => !x.Anulado && (x.Tipo == TipoMovimientoCaja.Ingreso || x.Tipo == TipoMovimientoCaja.Cobro || x.Tipo == TipoMovimientoCaja.Ajuste))
-            .Sum(x => x.Monto);
-
-        var egresos = movimientos
-            .Where(x => !x.Anulado && x.Tipo == TipoMovimientoCaja.Egreso)
-            .Sum(x => x.Monto);
-
-        montoSistema = ingresos - egresos;
-    }
-
-    private void LimpiarMensajes()
-    {
+        ocupada = true;
         mensaje = null;
         error = null;
-        erroresValidacion.Clear();
+
+        try
+        {
+            await operar();
+        }
+        catch (InvalidOperationException ex)
+        {
+            error = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            error = "No se pudo completar la operación de caja.";
+            Console.WriteLine(ex);
+        }
+
+        try
+        {
+            await CargarCaja();
+        }
+        catch (Exception ex)
+        {
+            error ??= "No se pudo actualizar el estado de caja. Volvé a consultar antes de continuar.";
+            Console.WriteLine(ex);
+        }
+        finally
+        {
+            ocupada = false;
+        }
     }
 }
 

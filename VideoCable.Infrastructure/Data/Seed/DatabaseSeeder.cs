@@ -10,42 +10,29 @@ public static class DatabaseSeeder
     {
         await context.Database.MigrateAsync();
 
-        // Solo se asegura la empresa base.
-        // No cargamos servicios ni cajas porque esos datos se van a configurar manualmente en el cliente.
-        await SeedEmpresaAsync(context);
+        if (await context.Empresas.AnyAsync())
+            return;
 
+        var ahora = DateTime.Now;
+        context.Empresas.Add(new Empresa
+        {
+            CreatedAt = ahora,
+            RazonSocial = "VIDEO CABLE PAMPA DEL INDIO",
+            NombreFantasia = "Video Cable",
+            Cuit = "20202233954",
+            CondicionIva = CondicionIvaEmpresa.ResponsableInscripto,
+            IngresosBrutos = "3531",
+            InicioActividades = null,
+            Direccion = "Luis Pessano 91",
+            Localidad = "Pampa del Indio",
+            Provincia = "Chaco",
+            Telefono = "3725494110",
+            Email = null,
+            Activa = true,
+            UpdatedAt = ahora,
+        });
         await context.SaveChangesAsync();
     }
-
-    private static async Task SeedEmpresaAsync(AppDbContext context)
-{
-    var empresa = await context.Empresas.FirstOrDefaultAsync(x => x.Cuit == "20202233954");
-
-    if (empresa is null)
-    {
-        empresa = new Empresa
-        {
-            CreatedAt = DateTime.Now
-        };
-
-        context.Empresas.Add(empresa);
-    }
-
-    empresa.RazonSocial = "VIDEO CABLE PAMPA DEL INDIO";
-    empresa.NombreFantasia = "Video Cable";
-    empresa.Cuit = "20202233954";
-    empresa.CondicionIva = CondicionIvaEmpresa.ResponsableInscripto;
-    empresa.IngresosBrutos = "3531";
-    empresa.InicioActividades = null;
-    empresa.Direccion = "Luis Pessano 91";
-    empresa.Localidad = "Pampa del Indio";
-    empresa.Provincia = "Chaco";
-    empresa.Telefono = "3725494110";
-    empresa.Email = null;
-    empresa.Activa = true;
-
-    empresa.UpdatedAt = DateTime.Now;
-}
 
     private static async Task SeedServiciosAsync(AppDbContext context)
 {

@@ -333,12 +333,8 @@ else if (clienteSeleccionado is not null)
             var facturas = await DbContext.Facturas
                 .AsNoTracking()
                 .Include(x => x.PagoAplicaciones)
-                .Where(x =>
-                    x.ClienteId == clienteSeleccionadoId &&
-                    (
-                        x.EstadoCobranza == EstadoCobranzaFactura.Pendiente ||
-                        x.EstadoCobranza == EstadoCobranzaFactura.Parcial
-                    ))
+                .PendientesDeCobro()
+                .Where(x => x.ClienteId == clienteSeleccionadoId)
                 .OrderBy(x => x.PeriodoAnio)
                 .ThenBy(x => x.PeriodoMes)
                 .ToListAsync();
@@ -362,7 +358,6 @@ else if (clienteSeleccionado is not null)
                         Saldo = saldo
                     };
                 })
-                .Where(x => x.Saldo > 0)
                 .ToList();
 
             totalDeuda = items.Sum(x => x.Saldo);
